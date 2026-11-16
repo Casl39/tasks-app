@@ -1,12 +1,12 @@
 services:
   app:
-    environment:
-      HOME: /tmp
-      COMPOSER_HOME: /tmp/composer
     build:
       context: .
       dockerfile: docker/php/Dockerfile
-    user: "1000:1000"
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      HOME: /tmp
+      COMPOSER_HOME: /tmp/composer
     volumes:
       - .:/var/www/html
     depends_on:

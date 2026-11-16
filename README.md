@@ -1,72 +1,77 @@
 # Tasks API
 
-REST API задач на Laravel 13 с кэшированием в Redis. Сервисы работают в отдельных Docker-контейнерах: PHP-FPM (`app`), nginx, MySQL 8 (`db`), Redis.
+REST API задач на Laravel 13: MySQL, Redis-кэш, авторизация токеном (Sanctum). Сервисы в отдельных контейнерах: `app` (PHP-FPM), `nginx`, `db` (MySQL 8), `redis`.
 
 ## Требования
 
-- Docker
-- Docker Compose
+Docker и Docker Compose.
 
 ## Запуск
 
-1. Склонировать репозиторий:
-   ```bash
-   git clone git@github.com:Casl39/tasks-app.git
-   cd tasks-app
-   ```
-2. Создать файл окружения:
-   ```bash
-   cp .env.example .env
-   ```
-3. Поднять контейнеры:
-   ```bash
-   docker compose up -d --build
-   ```
-4. Установить зависимости и подготовить приложение:
-   ```bash
-   docker compose exec app composer install
-   docker compose exec app php artisan key:generate
-   docker compose exec app php artisan migrate
-   ```
-5. Создать тестовые задачи:
-   ```bash
-   docker compose exec app php artisan tinker
-   ```
-   В tinker выполнить:
-   ```php
-   App\Models\Task::create(['title'=>'Todo task','status'=>'todo','deadline'=>now()->addDays(3)]);
-   App\Models\Task::create(['title'=>'Progress task','status'=>'in_progress','deadline'=>now()->addHours(5)]);
-   App\Models\Task::create(['title'=>'Done task','status'=>'done','deadline'=>now()->subDay()]);
-   ```
-   Затем `exit`.
-
-Приложение доступно по адресу: <http://localhost:8080>
-
-Если возникают ошибки прав на `storage/` или `bootstrap/cache`:
 ```bash
-chmod -R 775 storage bootstrap/cache
+git clone https://github.com/Casl39/tasks-app.git
+cd tasks-app
+sh setup.sh
 ```
-В `docker-compose.yml` для сервиса `app` указано `user: "1000:1000"`. Если ваш id пользователя другой (`id -u`, `id -g`), поменяйте значения.
+
+`setup.sh` создаёт `.env`, прописывает ваш uid/gid (чтобы не было проблем с правами на `storage/`) и запускает `docker compose up -d --build`.
+При первом старте контейнер `app` сам: ставит зависимости, генерирует `APP_KEY`, создаёт нужные папки, выполняет миграции и сидер.
+Это занимает около минуты: `docker compose logs -f app`, готово, когда появится `ready to handle connections`.
+
+Приложение: <http://localhost:8080>
+
+Без скрипта достаточно `cp .env.example .env && docker compose up -d --build` (uid по умолчанию 1000).
+
+Тестовые данные (сидер): пользователь `test@example.com` / `password` и 4 задачи (id 1 `todo`, 2 `in_progress`, 3 `done`, 4 просроченная `todo`).
+Сбросить данные: `docker compose exec app php artisan migrate:fresh --seed && docker compose exec app php artisan cache:clear`.
+
+## Авторизация
+
+`PATCH /api/tasks/{id}/status` требует токена. Остальные эндпоинты открыты.
+
+```bash
+curl -X POST -H "Accept: application/json" -H "Content-Type: application/json" \
+  -d '{"email":"test@example.com","password":"password"}' http://localhost:8080/api/login
+# {"token":"1|..."}
+```
+
+Далее заголовок `Authorization: Bearer <token>`. Без токена ответ 401. Логин ограничен 5 попытками в минуту.
 
 ## API
 
-Все запросы с заголовком `Accept: application/json`.
+Все запросы с `Accept: application/json`.
+
+### GET /api/tasks
+
+Список с пагинацией и фильтрами (сортировка по id).
+
+| Параметр | Значения |
+|---|---|
+| `status` | `todo`, `in_progress`, `done` |
+| `deadline_status` | `overdue`, `due_soon`, `on_track` |
+| `per_page` | 1-100, по умолчанию 15 |
+| `page` | номер страницы |
+
+```bash
+curl -H "Accept: application/json" "http://localhost:8080/api/tasks?status=todo&deadline_status=overdue&per_page=10"
+```
+Ответ 200: `data` (задачи), `links`, `meta`. Неверный параметр: 422.
+
+### POST /api/tasks
+
+```bash
+curl -X POST -H "Accept: application/json" -H "Content-Type: application/json" \
+  -d '{"title":"New task","description":"optional","deadline":"2030-01-01T10:00:00Z"}' http://localhost:8080/api/tasks
+```
+`title` обязателен, `deadline` обязателен и не в прошлом (время в UTC). Статус всегда `todo`, переданный клиентом игнорируется. Ответ 201, ошибки валидации 422. POST токеном не закрыт (в задании защищён только PATCH).
 
 ### GET /api/tasks/{id}
 
-Возвращает задачу с вычисленным полем `deadline_status` и признаком `cached`.
+Задача с `deadline_status` и `cached`. Ответ 200 или 404.
 
-```bash
-curl -H "Accept: application/json" http://localhost:8080/api/tasks/1
-```
-
-Ответ 200:
 ```json
 {
-  "id": 1,
-  "title": "Todo task",
-  "description": null,
-  "status": "todo",
+  "id": 1, "title": "Todo task", "description": null, "status": "todo",
   "deadline": "2026-11-06T09:54:25.000000Z",
   "created_at": "2026-11-03T09:54:25.000000Z",
   "updated_at": "2026-11-03T09:54:25.000000Z",
@@ -75,73 +80,42 @@ curl -H "Accept: application/json" http://localhost:8080/api/tasks/1
 }
 ```
 
-Коды: `200`, `404` (задача не найдена).
-
 ### PATCH /api/tasks/{id}/status
 
-Меняет статус задачи и сбрасывает её кэш.
-
-```bash
-curl -X PATCH -H "Accept: application/json" -H "Content-Type: application/json" \
-  -d '{"status":"in_progress"}' http://localhost:8080/api/tasks/1/status
-```
-
-Ответ 200: задача в том же формате, что и в GET (с новым статусом, без поля `cached`).
-
-Коды: `200`, `404` (задача не найдена), `422` (неверное значение статуса или недопустимый переход).
+Требует токен. Тело `{"status":"in_progress"}`. Ответ 200 (задача), 401 (нет токена), 404, 422 (неверный статус или недопустимый переход). После успешной смены кэш задачи сбрасывается.
 
 ## Правила
 
-### Переходы статусов
+| Из | Разрешено в |
+|---|---|
+| `todo` | `in_progress` |
+| `in_progress` | `todo`, `done` |
+| `done` | `in_progress` |
 
-| Из            | Разрешено в            |
-|---------------|------------------------|
-| `todo`        | `in_progress`          |
-| `in_progress` | `todo`, `done`         |
-| `done`        | `in_progress`          |
+Остальные переходы, включая переход в тот же статус, дают 422. `status` хранится как enum в миграции.
 
-Все остальные переходы, включая переход в тот же статус, возвращают `422`. Статус `status` хранится как enum в миграции (`todo`, `in_progress`, `done`).
-
-### deadline_status
-
-Вычисляется при каждом формировании ответа (не хранится в БД):
-
-- `overdue`: дедлайн уже в прошлом;
-- `due_soon`: до дедлайна меньше 24 часов;
-- `on_track`: иначе.
-
-Для задач в статусе `done` всегда возвращается `on_track`. Время хранится и отдаётся в UTC.
+`deadline_status` вычисляется на лету (не колонка в БД): `overdue`: дедлайн в прошлом; `due_soon`: до дедлайна меньше 24 часов; иначе `on_track`. Для `done` всегда `on_track`. Фильтр по `deadline_status` в списке реализован теми же правилами в SQL (`Task::scopeFilterDeadlineStatus`). Время в UTC.
 
 ## Кэш
 
-- хранилище: Redis;
-- ключ: `task:{id}` (Laravel добавляет префикс, ключ лежит в базе Redis №1);
-- TTL: 60 секунд;
-- в ответе GET поле `cached`: `false` при чтении из БД, `true` при чтении из кэша;
-- кэш задачи сбрасывается после успешного PATCH.
+Redis, ключ `task:{id}`, TTL 60 секунд, только для `GET /api/tasks/{id}`, поле `cached` показывает источник ответа. Сбрасывается после успешного PATCH. `deadline_status` в кэше может отставать до 60 секунд.
 
-Из-за кэша `deadline_status` может быть неактуален до 60 секунд.
-
-Посмотреть ключи и время жизни:
 ```bash
 docker compose exec redis redis-cli -n 1 KEYS '*'
-docker compose exec redis redis-cli -n 1 TTL "<имя_ключа>"
 ```
+
+## Тесты
+
+```bash
+docker compose exec app php artisan test
+```
+Используют SQLite в памяти и array-кэш, рабочую БД не трогают. Покрыто: кэш и TTL, сброс кэша, `deadline_status`, переходы, 404, 422, доступ без токена, логин, создание, список, фильтры, пагинация.
 
 ## Postman
 
-1. Postman → Import → файл `postman/tasks-app.postman_collection.json`.
-2. Переменная `base_url` равна `http://localhost:8080`.
-3. Перед прогоном должны быть задачи: id 1 (`todo`), id 2 (`in_progress`), id 3 (`done`), кэш пустой:
-   ```bash
-   docker compose exec app php artisan migrate:fresh
-   # затем создать три задачи, как в разделе «Запуск», шаг 5
-   docker compose exec app php artisan cache:clear
-   ```
-4. Запускать запросы по порядку (Run collection): они меняют данные.
+Import → `postman/tasks-app.postman_collection.json`. Перед прогоном: `docker compose exec app php artisan migrate:fresh --seed && docker compose exec app php artisan cache:clear`. Запросы идут по порядку (они меняют данные), токен сохраняется скриптом первого запроса.
 
 ## Допущения
 
-- `deadline_status` трактуется как вычисляемое поле; enum в миграции задан для колонки `status`.
-- Пароли в `docker-compose.yml` и `.env.example` учебные.
-- `APP_DEBUG=true` подходит только для локальной работы, в продакшене должен быть `false`.
+- `deadline_status` вычисляемое поле; enum в миграции задан для `status`.
+- Пароли в `docker-compose.yml`, `.env.example` и сидере учебные. `APP_DEBUG=true` только для локальной работы.
