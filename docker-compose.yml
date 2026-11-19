@@ -1,16 +1,45 @@
+x-php: &php
+  build:
+    context: .
+    dockerfile: docker/php/Dockerfile
+  image: tasks-app-php
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  environment:
+    HOME: /tmp
+    COMPOSER_HOME: /tmp/composer
+  volumes:
+    - .:/var/www/html
+
 services:
   app:
-    build:
-      context: .
-      dockerfile: docker/php/Dockerfile
-    user: "${APP_UID:-1000}:${APP_GID:-1000}"
-    environment:
-      HOME: /tmp
-      COMPOSER_HOME: /tmp/composer
-    volumes:
-      - .:/var/www/html
+    <<: *php
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/app-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 90
     depends_on:
       db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # воркер очереди (драйвер redis)
+  queue:
+    <<: *php
+    command: php artisan queue:work redis --sleep=3 --tries=3 --max-time=3600
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+
+  # "крон": каждую минуту запускает расписание из routes/console.php
+  scheduler:
+    <<: *php
+    command: php artisan schedule:work
+    restart: unless-stopped
+    depends_on:
+      app:
         condition: service_healthy
 
   nginx:
@@ -40,6 +69,11 @@ services:
 
   redis:
     image: redis:alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   dbdata:

@@ -364,4 +364,69 @@ class TaskApiTest extends TestCase
         $this->getJson('/api/tasks?deadline_status=banana')->assertStatus(422)->assertJsonValidationErrors('deadline_status');
         $this->getJson('/api/tasks?per_page=1000')->assertStatus(422)->assertJsonValidationErrors('per_page');
     }
+
+    // ---------- rate limit логина ----------
+
+    public function test_login_is_limited_to_5_attempts_per_minute(): void
+    {
+        $user = User::factory()->create(['password' => 'secret123']);
+
+        for ($i = 0; $i < 5; $i++) {
+            $this->postJson('/api/login', ['email' => $user->email, 'password' => 'wrong'])
+                ->assertUnauthorized();
+        }
+
+        // 6-я попытка блокируется, даже если пароль верный
+        $this->postJson('/api/login', ['email' => $user->email, 'password' => 'secret123'])
+            ->assertStatus(429)
+            ->assertHeader('Retry-After');
+
+        $this->travel(61)->seconds();
+
+        $this->postJson('/api/login', ['email' => $user->email, 'password' => 'secret123'])
+            ->assertOk();
+    }
+
+    public function test_login_limit_is_per_email(): void
+    {
+        $blocked = User::factory()->create(['password' => 'secret123']);
+        $other = User::factory()->create(['password' => 'secret123']);
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->postJson('/api/login', ['email' => $blocked->email, 'password' => 'wrong']);
+        }
+
+        $this->postJson('/api/login', ['email' => $other->email, 'password' => 'secret123'])
+            ->assertOk();
+    }
+
+    // ---------- TaskResource ----------
+
+    private const RESOURCE_KEYS = [
+        'id', 'title', 'description', 'status', 'deadline',
+        'created_at', 'updated_at', 'deadline_status',
+    ];
+
+    public function test_all_task_responses_use_task_resource(): void
+    {
+        $this->login();
+
+        $id = $this->postJson('/api/tasks', [
+            'title' => 'Resource task',
+            'deadline' => now()->addDay()->toISOString(),
+        ])->assertCreated()->assertJsonStructure(self::RESOURCE_KEYS)->json('id');
+
+        $this->patchJson("/api/tasks/{$id}/status", ['status' => 'in_progress'])
+            ->assertOk()
+            ->assertJsonStructure(self::RESOURCE_KEYS)
+            ->assertJsonMissingPath('data');
+
+        $this->getJson("/api/tasks/{$id}")
+            ->assertOk()
+            ->assertJsonStructure([...self::RESOURCE_KEYS, 'cached']);
+
+        $this->getJson('/api/tasks')
+            ->assertOk()
+            ->assertJsonStructure(['data' => ['*' => self::RESOURCE_KEYS], 'links', 'meta']);
+    }
 }

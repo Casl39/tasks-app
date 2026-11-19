@@ -2,6 +2,8 @@
 set -e
 cd /var/www/html
 
+rm -f /tmp/app-ready
+
 [ -f .env ] || cp .env.example .env
 
 mkdir -p storage/framework/cache/data storage/framework/sessions \
@@ -23,6 +25,8 @@ if [ "$1" = "php-fpm" ]; then
         sleep 3
     done
     php artisan db:seed --force
+    # healthcheck: queue и scheduler стартуют только после зависимостей и миграций
+    touch /tmp/app-ready
 fi
 
 exec docker-php-entrypoint "$@"

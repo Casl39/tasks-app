@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Task extends Model
 {
@@ -31,6 +32,11 @@ class Task extends Model
         return [
             'deadline' => 'datetime',
         ];
+    }
+
+    public function overdueRecord(): HasOne
+    {
+        return $this->hasOne(OverdueTask::class);
     }
 
     public function deadlineStatus(): string

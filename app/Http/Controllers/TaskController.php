@@ -41,7 +41,7 @@ class TaskController extends Controller
     {
         $task = Task::create($request->validated())->refresh();
 
-        return response()->json(TaskResource::make($task)->resolve(), 201);
+        return TaskResource::make($task)->response()->setStatusCode(201);
     }
 
     public function show($id)
@@ -76,6 +76,6 @@ class TaskController extends Controller
 
         Cache::forget($this->cacheKey($id));
 
-        return TaskResource::make($task)->resolve();
+        return TaskResource::make($task);
     }
 }
